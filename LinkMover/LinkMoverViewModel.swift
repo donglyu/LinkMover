@@ -901,18 +901,23 @@ final class LinkMoverViewModel: ObservableObject {
     nonisolated private static func validateMigration(source: URL, target: URL) throws {
         let sourceValues = try source.resourceValues(forKeys: [.isSymbolicLinkKey])
         guard sourceValues.isSymbolicLink == true else {
-            throw LinkMoverError.validationFailed("原路径没有变成软链接")
+            throw LinkMoverError.validationFailed("原路径没有变成软链接：\(source.normalizedFilePath)")
         }
 
-        var resolved = URL(fileURLWithPath: source.normalizedFilePath)
-        resolved.resolveSymlinksInPath()
-        guard resolved.standardizedFileURL == target.standardizedFileURL else {
-            throw LinkMoverError.validationFailed("软链接没有指向预期目标")
+        let resolvedPath = URL(fileURLWithPath: source.normalizedFilePath)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+            .normalizedFilePath
+        let expectedPath = target.standardizedFileURL.normalizedFilePath
+        guard resolvedPath == expectedPath else {
+            throw LinkMoverError.validationFailed(
+                "软链接指向与预期不一致。\n原路径：\(source.normalizedFilePath)\n预期目标：\(expectedPath)\n实际解析：\(resolvedPath)"
+            )
         }
 
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: target.normalizedFilePath, isDirectory: &isDir), isDir.boolValue else {
-            throw LinkMoverError.validationFailed("目标目录不存在")
+            throw LinkMoverError.validationFailed("软链接目标不是可访问的目录：\(target.normalizedFilePath)")
         }
     }
 
@@ -1033,14 +1038,17 @@ final class LinkMoverViewModel: ObservableObject {
         do {
             await progress(.info, "正在创建软链接...")
             try createSymlink(at: sourceURL, destination: destinationURL, useAdminPrivileges: useAdminPrivileges)
-            await progress(.success, "软链接创建成功：\(sourceURL.lastPathComponent) -> \(destinationURL.normalizedFilePath)")
+            await progress(.success, "软链接已创建：\(sourceURL.normalizedFilePath) -> \(destinationURL.normalizedFilePath)")
 
             await progress(.info, "正在校验结果...")
             try validateMigration(source: sourceURL, target: destinationURL)
-            await progress(.success, "结果校验通过")
+            await progress(.success, "迁移完成：目标目录已就位，原路径软链接有效并指向预期目标。")
             return false
         } catch {
-            await progress(.error, "目录已移动，但软链接创建失败：\(error.localizedDescription)")
+            await progress(
+                .error,
+                "目录已移动到：\(destinationURL.normalizedFilePath)\n但软链接创建或校验未通过：\(error.localizedDescription)\n请检查原路径：\(sourceURL.normalizedFilePath)；可尝试“重建软链接”或“恢复原位置”。"
+            )
             return true
         }
     }
